@@ -2,17 +2,14 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import { chromium } from 'playwright-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
-import nodemailer from 'nodemailer';
+import * as gmail from './notifiers/gmail.js';
+import * as telegram from './notifiers/telegram.js';
+import * as file from './notifiers/file.js';
 
 // ── Config ──────────────────────────────────────────────────────────
 const {
   PRENOTAMI_EMAIL,
   PRENOTAMI_PASSWORD,
-  GMAIL_USER,
-  GMAIL_APP_PASSWORD,
-  NOTIFY_EMAIL,
-  TELEGRAM_BOT_TOKEN,
-  TELEGRAM_CHAT_ID,
   CHECK_INTERVAL_MS = '300000',
   TARGET_SERVICE = 'Id card',
 } = process.env;
@@ -29,58 +26,11 @@ const SESSION_FILE = 'session.json';
 // ── Stealth ─────────────────────────────────────────────────────────
 chromium.use(StealthPlugin());
 
-// ── Email Transporter ───────────────────────────────────────────────
-const transporter = nodemailer.createTransport({
-  service: 'gmail',
-  auth: {
-    user: GMAIL_USER,
-    pass: GMAIL_APP_PASSWORD,
-  },
-});
-
-// ── Telegram ────────────────────────────────────────────────────────
-async function sendTelegram(message) {
-  if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) return;
-  try {
-    const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: TELEGRAM_CHAT_ID,
-        text: message,
-        parse_mode: 'HTML',
-        disable_web_page_preview: false,
-      }),
-    });
-    if (!res.ok) {
-      const err = await res.text();
-      log(`❌ Telegram failed (${res.status}): ${err}`);
-    } else {
-      log('📨 Telegram message sent');
-    }
-  } catch (err) {
-    log(`❌ Telegram error: ${err.message}`);
-  }
-}
+// ── Notifiers ────────────────────────────────────────────────────────
+const notifiers = [file, gmail, telegram].filter(n => n.isEnabled());
 
 async function sendNotification(subject, htmlBody, telegramText) {
-  // Email
-  try {
-    await transporter.sendMail({
-      from: GMAIL_USER,
-      to: NOTIFY_EMAIL,
-      subject,
-      html: htmlBody,
-    });
-    log(`📧 Email sent: ${subject}`);
-  } catch (err) {
-    log(`❌ Email failed: ${err.message}`);
-  }
-
-  // Telegram (plain-text version)
-  const tgMsg = telegramText || subject;
-  await sendTelegram(tgMsg);
+  await Promise.all(notifiers.map(n => n.send({ subject, html: htmlBody, text: telegramText })));
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -165,6 +115,35 @@ async function login(page, context) {
   return { status: 'ok' };
 }
 
+// ── User Agents ──────────────────────────────────────────────────────
+const USER_AGENTS = [
+  // Chrome on Windows
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  // Chrome on macOS
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  // Chrome on Linux
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+  // Edge on Windows
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+  // Firefox on Windows
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
+  // Firefox on macOS
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14.7; rv:135.0) Gecko/20100101 Firefox/135.0',
+  // Safari on macOS
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_4) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_2) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
+];
+
+function pickUserAgent() {
+  return USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
+}
+
 // ── Core Logic ──────────────────────────────────────────────────────
 async function checkForSlots() {
   log('Starting slot check...');
@@ -179,8 +158,7 @@ async function checkForSlots() {
 
   const hasSession = fs.existsSync(SESSION_FILE);
   const context = await browser.newContext({
-    userAgent:
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    userAgent: pickUserAgent(),
     viewport: { width: 1440, height: 900 },
     locale: 'it-IT',
     timezoneId: 'America/Toronto',

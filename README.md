@@ -9,7 +9,7 @@ Polls every 5 minutes (configurable) and notifies you via **email** and/or **Tel
 ### 1. Prerequisites
 
 - **Node.js** 18+ (LTS recommended)
-- A **Gmail account** with 2FA enabled and an **App Password** generated
+- At least one notification channel: **Gmail** and/or **Telegram** (both optional — but you need at least one or you'll never hear about slots)
 
 ### 2. Install
 
@@ -27,25 +27,35 @@ cp .env.example .env
 
 Edit `.env` and fill in:
 
-| Variable | Description |
-|---|---|
-| `PRENOTAMI_EMAIL` | Your Prenota.Mi login email |
-| `PRENOTAMI_PASSWORD` | Your Prenota.Mi password |
-| `GMAIL_USER` | Gmail address to send notifications from |
-| `GMAIL_APP_PASSWORD` | Gmail App Password (not your regular password) |
-| `NOTIFY_EMAIL` | Where to receive notifications |
-| `TELEGRAM_BOT_TOKEN` | Telegram bot token (optional) |
-| `TELEGRAM_CHAT_ID` | Telegram chat/user ID to notify (optional) |
-| `CHECK_INTERVAL_MS` | Polling interval in ms (default: `300000` = 5 min) |
-| `TARGET_SERVICE` | Service name to match — see your consulate's `/Services` page (default: `Id card`) |
+| Variable | Required | Description |
+|---|---|---|
+| `PRENOTAMI_EMAIL` | Yes | Your Prenota.Mi login email |
+| `PRENOTAMI_PASSWORD` | Yes | Your Prenota.Mi password |
+| `GMAIL_USER` | No | Gmail address to send notifications from |
+| `GMAIL_APP_PASSWORD` | No | Gmail App Password (not your account password) |
+| `NOTIFY_EMAIL` | No | Where to receive email notifications |
+| `TELEGRAM_BOT_TOKEN` | No | Telegram bot token |
+| `TELEGRAM_CHAT_ID` | No | Your Telegram user or chat ID |
+| `CHECK_INTERVAL_MS` | No | Polling interval in ms (default: `300000` = 5 min) |
+| `TARGET_SERVICE` | No | Service name to match — see your consulate's `/Services` page (default: `Id card`) |
 
-#### Gmail App Password
+Both notification channels are optional but you should enable at least one.
 
-1. Go to [Google Account Security](https://myaccount.google.com/security)
-2. Enable **2-Step Verification** if not already enabled
-3. Go to [App Passwords](https://myaccount.google.com/apppasswords)
-4. Select **Mail** → **Other** → name it "Prenotami Checker"
-5. Copy the 16-character password into `GMAIL_APP_PASSWORD`
+#### Gmail setup
+
+1. Go to your [Google Account](https://myaccount.google.com/security) and enable **2-Step Verification**
+2. Go to [App Passwords](https://myaccount.google.com/apppasswords)
+3. Create a new app password — name it anything (e.g. "Prenotami")
+4. Copy the 16-character password into `GMAIL_APP_PASSWORD`
+5. Set `GMAIL_USER` to your Gmail address and `NOTIFY_EMAIL` to wherever you want alerts sent (can be the same address)
+
+#### Telegram setup
+
+1. Open Telegram and message [@BotFather](https://t.me/BotFather)
+2. Send `/newbot` and follow the prompts to create a bot
+3. Copy the token it gives you into `TELEGRAM_BOT_TOKEN`
+4. Start a chat with your new bot (search its username and press Start)
+5. Get your chat ID by messaging [@userinfobot](https://t.me/userinfobot) — copy the `Id` value into `TELEGRAM_CHAT_ID`
 
 ### 4. Run
 
@@ -70,8 +80,8 @@ node index.js --once --headed
 3. Navigates to the Services page
 4. Finds the target service and clicks it
 5. Checks the calendar/booking page for available slots
-6. If slots are found → sends email with a direct link
-7. If OTP is required → notifies you to run in `--headed` mode
+6. If slots are found → sends email and/or Telegram notification with a direct link
+7. If OTP is required → notifies you to run with `--headed`
 8. Takes debug screenshots (`last-services-page.png`, `last-calendar-page.png`)
 9. Waits 5 minutes and repeats
 
