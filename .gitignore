@@ -1,0 +1,14 @@
+# Environment — never commit credentials
+.env
+
+# Dependencies
+node_modules/
+
+# Debug screenshots saved by the script
+*.png
+
+# macOS
+.DS_Store
+
+# Logs
+npm-debug.log*

@@ -1,0 +1,17 @@
+{
+  "name": "prenotami-checker",
+  "version": "1.0.0",
+  "description": "Automated appointment slot checker for prenotami.esteri.it",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "check-once": "node index.js --once"
+  },
+  "dependencies": {
+    "playwright": "^1.48.0",
+    "playwright-extra": "^4.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "nodemailer": "^6.9.0",
+    "dotenv": "^16.4.0"
+  }
+}
