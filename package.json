@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node index.js",
-    "check-once": "node index.js --once"
+    "check-once": "node index.js --once",
+    "test-notifiers": "node test-notifiers.js"
   },
   "dependencies": {
     "playwright": "^1.48.0",
