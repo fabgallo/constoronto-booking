@@ -14,6 +14,11 @@ const {
   TARGET_SERVICE = 'Id card',
 } = process.env;
 
+if (!PRENOTAMI_EMAIL || !PRENOTAMI_PASSWORD) {
+  console.error('❌ Missing required credentials: PRENOTAMI_EMAIL and PRENOTAMI_PASSWORD must be set');
+  process.exit(1);
+}
+
 const INTERVAL = parseInt(CHECK_INTERVAL_MS, 10);
 const RUN_ONCE = process.argv.includes('--once');
 const HEADLESS = !process.argv.includes('--headed');
@@ -187,6 +192,7 @@ async function checkForSlots() {
         return loginResult;
       }
       // After login we're on /UserArea — navigate to Services
+      log('Navigating to Services page after login...');
       await page.goto(SERVICES_URL, { waitUntil: 'networkidle', timeout: 30000 });
       await randomDelay(1000, 2000);
     }
@@ -198,16 +204,15 @@ async function checkForSlots() {
     await page.screenshot({ path: 'last-services-page.png', fullPage: true });
 
     // Services are rendered in #dataTableServices as rows: [Type, Service, Description, Booking, Link, Email]
-    // Match by the Service column (2nd td) or any column containing TARGET_SERVICE text
+    // Match by the Service column (2nd td) only
     await page.waitForSelector('#dataTableServices tbody tr', { timeout: 15000 });
 
-    const serviceRow = page.locator('#dataTableServices tbody tr').filter({
-      hasText: new RegExp(TARGET_SERVICE, 'i'),
-    }).first();
-
-    const rowCount = await page.locator('#dataTableServices tbody tr').filter({
-      hasText: new RegExp(TARGET_SERVICE, 'i'),
-    }).count();
+    const rowCount = await page.$$eval('#dataTableServices tbody tr', (rows, serviceName) => {
+      return rows.filter((r) => {
+        const serviceCell = r.querySelectorAll('td')[1];
+        return serviceCell && serviceCell.textContent.toLowerCase().includes(serviceName.toLowerCase());
+      }).length;
+    }, TARGET_SERVICE);
 
     if (rowCount === 0) {
       log(`Service "${TARGET_SERVICE}" not found in table. Available services:`);
@@ -218,6 +223,10 @@ async function checkForSlots() {
       await browser.close();
       return { status: 'service_not_found' };
     }
+
+    const serviceRow = page.locator('#dataTableServices tbody tr').filter({
+      hasText: new RegExp(`(?=.*${TARGET_SERVICE.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&')})`, 'i'),
+    }).first();
 
     const bookingHref = await serviceRow.locator('a[href^="/Services/Booking/"]').getAttribute('href');
     log(`Found service — booking URL: ${bookingHref}`);
