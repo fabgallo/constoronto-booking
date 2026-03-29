@@ -1,6 +1,9 @@
 # Environment — never commit credentials
 .env
 
+# Saved browser session (contains auth cookies)
+session.json
+
 # Dependencies
 node_modules/
 

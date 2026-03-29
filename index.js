@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import { chromium } from 'playwright-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import nodemailer from 'nodemailer';
@@ -23,6 +24,7 @@ const HEADLESS = !process.argv.includes('--headed');
 const BASE_URL = 'https://prenotami.esteri.it';
 const LOGIN_URL = BASE_URL;
 const SERVICES_URL = `${BASE_URL}/Services`;
+const SESSION_FILE = 'session.json';
 
 // ── Stealth ─────────────────────────────────────────────────────────
 chromium.use(StealthPlugin());
@@ -91,6 +93,78 @@ function randomDelay(min = 800, max = 2500) {
   return new Promise((r) => setTimeout(r, min + Math.random() * (max - min)));
 }
 
+// ── Login ────────────────────────────────────────────────────────────
+async function login(page, context) {
+  log('Logging in (full flow)...');
+
+  await page.goto(LOGIN_URL, { waitUntil: 'networkidle', timeout: 30000 });
+  await randomDelay(1500, 3000);
+
+  // Click the OAuth2 login button — redirects to iam.esteri.it
+  await page.waitForSelector('#pingid-button', { timeout: 15000 });
+  await randomDelay(500, 1000);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+    page.click('#pingid-button'),
+  ]);
+  await randomDelay(1500, 3000);
+
+  if (!page.url().includes('iam.esteri.it')) {
+    log('❌ Did not land on IAM login page. Unexpected redirect.');
+    return { status: 'login_failed' };
+  }
+
+  // Fields: name="callback_1" = username, name="callback_2" = password
+  await page.waitForSelector('input[name="callback_1"]', { timeout: 15000 });
+
+  await page.click('input[name="callback_1"]');
+  await randomDelay(300, 600);
+  await page.fill('input[name="callback_1"]', PRENOTAMI_EMAIL);
+  await randomDelay(400, 800);
+
+  await page.click('input[name="callback_2"]');
+  await randomDelay(300, 600);
+  await page.fill('input[name="callback_2"]', PRENOTAMI_PASSWORD);
+  await randomDelay(500, 1000);
+
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
+    page.click('button[type="submit"]'),
+  ]);
+  log('Credentials submitted, waiting for redirect...');
+  await randomDelay(2000, 4000);
+
+  const postLoginUrl = page.url();
+  log(`Post-login URL: ${postLoginUrl}`);
+
+  // Still on IAM = OTP challenge or bad credentials
+  if (postLoginUrl.includes('iam.esteri.it')) {
+    const pageText = await page.$eval('body', (el) => el.innerText);
+    if (/otp|one.time|verification code|codice/i.test(pageText)) {
+      log('⚠️  OTP page detected! Cannot proceed automatically.');
+      log('   Run with --headed and enter the OTP manually.');
+      await sendNotification(
+        '⚠️ Prenotami: OTP Required',
+        '<p>The checker hit an OTP challenge.</p><p>Run with <code>--headed</code> to enter it manually.</p>',
+        '⚠️ Prenotami: OTP required. Run with --headed to enter it manually.'
+      );
+      return { status: 'otp_required' };
+    }
+    log('❌ Login failed (still on IAM page). Check credentials.');
+    return { status: 'login_failed' };
+  }
+
+  if (!postLoginUrl.includes('prenotami.esteri.it')) {
+    log(`❌ Unexpected post-login URL: ${postLoginUrl}`);
+    return { status: 'login_failed' };
+  }
+
+  // Save session so future checks skip this whole flow
+  await context.storageState({ path: SESSION_FILE });
+  log('Session saved.');
+  return { status: 'ok' };
+}
+
 // ── Core Logic ──────────────────────────────────────────────────────
 async function checkForSlots() {
   log('Starting slot check...');
@@ -103,103 +177,40 @@ async function checkForSlots() {
     ],
   });
 
+  const hasSession = fs.existsSync(SESSION_FILE);
   const context = await browser.newContext({
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     viewport: { width: 1440, height: 900 },
     locale: 'it-IT',
     timezoneId: 'America/Toronto',
+    storageState: hasSession ? SESSION_FILE : undefined,
   });
 
   const page = await context.newPage();
 
   try {
-    // ── Step 1: Navigate to login page ──────────────────────────────
-    log('Navigating to login page...');
-    await page.goto(LOGIN_URL, { waitUntil: 'networkidle', timeout: 30000 });
-    await randomDelay(1500, 3000);
-
-    // ── Step 2: Login ───────────────────────────────────────────────
-    log('Logging in...');
-
-    // Click the OAuth2 login button — redirects to iam.esteri.it
-    await page.waitForSelector('#pingid-button', { timeout: 15000 });
-    await randomDelay(500, 1000);
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
-      page.click('#pingid-button'),
-    ]);
-    await randomDelay(1500, 3000);
-
-    const iamUrl = page.url();
-    log(`IAM login URL: ${iamUrl}`);
-
-    if (!iamUrl.includes('iam.esteri.it')) {
-      log('❌ Did not land on IAM login page. Unexpected redirect.');
-      await browser.close();
-      return { status: 'login_failed' };
+    // ── Step 1: Go straight to Services (skip login if session is valid) ──
+    if (hasSession) {
+      log('Resuming saved session, navigating to Services...');
+    } else {
+      log('No saved session, will log in first...');
     }
 
-    // Fill username and password on iam.esteri.it
-    // Fields use name="callback_1" (username) and name="callback_2" (password)
-    await page.waitForSelector('input[name="callback_1"]', { timeout: 15000 });
+    await page.goto(SERVICES_URL, { waitUntil: 'networkidle', timeout: 30000 });
+    await randomDelay(1000, 2000);
 
-    await page.click('input[name="callback_1"]');
-    await randomDelay(300, 600);
-    await page.fill('input[name="callback_1"]', PRENOTAMI_EMAIL);
-    await randomDelay(400, 800);
-
-    await page.click('input[name="callback_2"]');
-    await randomDelay(300, 600);
-    await page.fill('input[name="callback_2"]', PRENOTAMI_PASSWORD);
-    await randomDelay(500, 1000);
-
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30000 }),
-      page.click('button[type="submit"]'),
-    ]);
-    log('Login submitted, waiting for navigation...');
-    await randomDelay(2000, 4000);
-
-    const currentUrl = page.url();
-    log(`Post-login URL: ${currentUrl}`);
-
-    // ── Step 2b: Handle OTP if required ─────────────────────────────
-    // If we're still on iam.esteri.it after submitting, it's OTP or an error
-    if (currentUrl.includes('iam.esteri.it')) {
-      const iamPageText = await page.$eval('body', (el) => el.innerText);
-      const isOtp = /otp|one.time|verification code|codice/i.test(iamPageText);
-
-      if (isOtp) {
-        log('⚠️  OTP page detected! Cannot proceed automatically.');
-        log('   Run in --headed mode and enter the OTP manually.');
-        await sendNotification(
-          '⚠️ Prenotami: OTP Required',
-          '<p>The Prenota.Mi checker encountered an OTP challenge.</p><p>Run in <code>--headed</code> mode to enter it manually.</p>',
-          '⚠️ Prenotami: OTP required. Run in --headed mode to enter it manually.'
-        );
+    // ── Step 2: Login if session expired / not present ───────────────
+    if (!page.url().includes('prenotami.esteri.it/Services')) {
+      log('Redirected away from Services — session expired or missing. Logging in...');
+      const loginResult = await login(page, context);
+      if (loginResult.status !== 'ok') {
         await browser.close();
-        return { status: 'otp_required' };
+        return loginResult;
       }
-
-      log('❌ Login appears to have failed (still on IAM page). Check credentials.');
-      await browser.close();
-      return { status: 'login_failed' };
-    }
-
-    // Confirm we're back on prenotami
-    if (!currentUrl.includes('prenotami.esteri.it')) {
-      log(`❌ Unexpected post-login URL: ${currentUrl}`);
-      await browser.close();
-      return { status: 'login_failed' };
-    }
-
-    // ── Step 3: Navigate to Services ────────────────────────────────
-    log('Navigating to Services page...');
-
-    if (!currentUrl.includes('/Services')) {
+      // After login we're on /UserArea — navigate to Services
       await page.goto(SERVICES_URL, { waitUntil: 'networkidle', timeout: 30000 });
-      await randomDelay(2000, 4000);
+      await randomDelay(1000, 2000);
     }
 
     // ── Step 4: Find the target service ─────────────────────────────
